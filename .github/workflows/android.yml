@@ -27,6 +27,28 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android SDK packages
+        run: |
+          sdkmanager --install "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+          yes | sdkmanager --licenses
+
+      - name: Prepare SDK for Buildozer
+        shell: bash
+        run: |
+          set -eux
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          test -n "$SDK_DIR"
+          test -d "$SDK_DIR/cmdline-tools"
+          CMDLINE_TOOLS_DIR="$(find "$SDK_DIR/cmdline-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          test -n "$CMDLINE_TOOLS_DIR"
+          ln -sfn "$CMDLINE_TOOLS_DIR" "$SDK_DIR/tools"
+          mkdir -p "$HOME/.buildozer/android/platform"
+          ln -sfn "$SDK_DIR" "$HOME/.buildozer/android/platform/android-sdk"
+          test -x "$SDK_DIR/build-tools/36.0.0/aidl"
+
       - name: Install system dependencies
         run: |
           sudo apt-get update
