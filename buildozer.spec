@@ -18,6 +18,8 @@ fullscreen = 0
 
 android.api = 36
 android.ndk = 29
+
+android.add_gradle_repositories = "maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }"
 android.minapi = 24
 android.archs = arm64-v8a
 android.accept_sdk_license = True
