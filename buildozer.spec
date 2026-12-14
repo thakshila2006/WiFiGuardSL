@@ -17,11 +17,12 @@ orientation = portrait
 fullscreen = 0
 
 android.api = 36
+android.ndk = 29
 android.minapi = 24
 android.archs = arm64-v8a
 android.accept_sdk_license = True
 
-p4a.branch = master
+p4a.branch = develop
 p4a.bootstrap = sdl2
 
 [buildozer]
