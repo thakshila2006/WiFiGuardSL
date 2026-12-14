@@ -11,6 +11,7 @@ source.exclude_dirs = .git,.venv,tests,reports,__pycache__
 version = 0.1.0
 
 requirements = python3,kivy
+android.permissions = ACCESS_WIFI_STATE,CHANGE_WIFI_STATE,ACCESS_FINE_LOCATION
 
 orientation = portrait
 fullscreen = 0

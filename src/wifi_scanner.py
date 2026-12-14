@@ -2,6 +2,9 @@
 from datetime import datetime, timezone
 
 
+WIFI_PERMISSION = "android.permission.ACCESS_FINE_LOCATION"
+
+
 def _is_android():
     try:
         from kivy.utils import platform
@@ -28,6 +31,45 @@ def _get_wifi_manager():
         )
     except Exception:
         return None
+
+
+def has_wifi_permission():
+    if not _is_android():
+        return False
+
+    try:
+        from android.permissions import check_permission
+        return bool(check_permission(WIFI_PERMISSION))
+    except Exception:
+        return False
+
+
+def request_wifi_permissions(callback=None):
+    if not _is_android():
+        if callback:
+            callback(False)
+        return
+
+    try:
+        from android.permissions import request_permissions
+
+        def permission_callback(permissions, grants):
+            granted = (
+                bool(grants)
+                and all(bool(value) for value in grants)
+            )
+
+            if callback:
+                callback(granted)
+
+        request_permissions(
+            [WIFI_PERMISSION],
+            permission_callback
+        )
+
+    except Exception:
+        if callback:
+            callback(False)
 
 
 def classify_signal(rssi):
@@ -74,7 +116,13 @@ def get_connection():
     if manager is None:
         return {
             "status": "API_UNAVAILABLE",
-            "message": "Android Wi-Fi API unavailable on this platform"
+            "message": "Android Wi-Fi API unavailable"
+        }
+
+    if not has_wifi_permission():
+        return {
+            "status": "PERMISSION_DENIED",
+            "message": "Location permission is required for Wi-Fi information"
         }
 
     try:
@@ -115,69 +163,135 @@ def get_connection():
         }
 
 
+def _read_scan_results(manager):
+    results = manager.getScanResults()
+
+    if results is None:
+        return []
+
+    networks = []
+
+    for item in results:
+        try:
+            ssid = str(item.SSID)
+            if ssid in ("<unknown ssid>", "None"):
+                ssid = None
+
+            bssid = str(item.BSSID)
+            if bssid in ("None", "02:00:00:00:00:00"):
+                bssid = None
+
+            rssi = item.level
+            capabilities = str(item.capabilities)
+
+            networks.append({
+                "ssid": ssid,
+                "bssid": bssid,
+                "rssi": rssi,
+                "frequency_mhz": item.frequency,
+                "security": _classify_security(capabilities),
+                "signal": classify_signal(rssi)
+            })
+
+        except Exception:
+            continue
+
+    return networks
+
+
 def get_scan_results():
     manager = _get_wifi_manager()
 
-    if manager is None:
+    if manager is None or not has_wifi_permission():
         return []
 
     try:
-        results = manager.getScanResults()
-
-        if results is None:
+        if not manager.isWifiEnabled():
             return []
 
-        networks = []
-
-        for item in results:
-            try:
-                ssid = str(item.SSID)
-                if ssid in ("<unknown ssid>", "None"):
-                    ssid = None
-
-                bssid = str(item.BSSID)
-                if bssid in ("None", "02:00:00:00:00:00"):
-                    bssid = None
-
-                rssi = item.level
-                capabilities = str(item.capabilities)
-
-                networks.append({
-                    "ssid": ssid,
-                    "bssid": bssid,
-                    "rssi": rssi,
-                    "frequency_mhz": item.frequency,
-                    "security": _classify_security(capabilities),
-                    "signal": classify_signal(rssi)
-                })
-
-            except Exception:
-                continue
-
-        return networks
+        return _read_scan_results(manager)
 
     except Exception:
         return []
 
 
+def get_scan_report():
+    if not _is_android():
+        return {
+            "status": "API_UNAVAILABLE",
+            "message": "Wi-Fi scanning is available only in the Android app",
+            "source": None,
+            "networks": []
+        }
+
+    if not has_wifi_permission():
+        return {
+            "status": "PERMISSION_DENIED",
+            "message": "Grant location permission to scan Wi-Fi networks",
+            "source": None,
+            "networks": []
+        }
+
+    manager = _get_wifi_manager()
+
+    if manager is None:
+        return {
+            "status": "API_UNAVAILABLE",
+            "message": "Android Wi-Fi API unavailable",
+            "source": None,
+            "networks": []
+        }
+
+    try:
+        if not manager.isWifiEnabled():
+            return {
+                "status": "WIFI_DISABLED",
+                "message": "Turn on Wi-Fi and try again",
+                "source": None,
+                "networks": []
+            }
+
+        networks = _read_scan_results(manager)
+
+        if networks:
+            return {
+                "status": "RESULTS_FOUND",
+                "message": "Previously available scan results retrieved",
+                "source": "LAST_KNOWN_SCAN_RESULTS",
+                "networks": networks
+            }
+
+        return {
+            "status": "NO_RESULTS",
+            "message": (
+                "No scan results available. Check location services "
+                "and try again."
+            ),
+            "source": "LAST_KNOWN_SCAN_RESULTS",
+            "networks": []
+        }
+
+    except Exception:
+        return {
+            "status": "API_ERROR",
+            "message": "Unable to retrieve Wi-Fi scan results",
+            "source": None,
+            "networks": []
+        }
+
+
 def create_report():
     connection = get_connection()
-    networks = get_scan_results()
-
-    if connection["status"] == "API_UNAVAILABLE":
-        scan_status = "API_UNAVAILABLE"
-    elif connection["status"] == "API_ERROR":
-        scan_status = "API_ERROR"
-    else:
-        scan_status = (
-            "RESULTS_FOUND" if networks else "NO_RESULTS"
-        )
+    scan = get_scan_report()
+    networks = scan["networks"]
 
     return {
         "application": "WiFiGuard SL",
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "connection": connection,
-        "scan_status": scan_status,
+        "scan_status": scan["status"],
+        "scan_message": scan["message"],
+        "scan_source": scan["source"],
         "network_count": len(networks),
         "networks": networks
     }
