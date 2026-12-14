@@ -1,24 +1,32 @@
-import json
-import subprocess
+﻿import sys
 from datetime import datetime, timezone
 
 
-def run_api(command):
+def _is_android():
     try:
-        result = subprocess.run(
-            [command],
-            capture_output=True,
-            text=True,
-            timeout=15
+        from kivy.utils import platform
+        return platform == "android"
+    except Exception:
+        return sys.platform == "android"
+
+
+def _get_wifi_manager():
+    if not _is_android():
+        return None
+
+    try:
+        from jnius import autoclass
+
+        PythonActivity = autoclass(
+            "org.kivy.android.PythonActivity"
         )
+        Context = autoclass("android.content.Context")
 
-        if result.returncode != 0:
-            return None
-
-        return json.loads(result.stdout)
-
-    except (FileNotFoundError, subprocess.TimeoutExpired,
-            json.JSONDecodeError):
+        activity = PythonActivity.mActivity
+        return activity.getApplicationContext().getSystemService(
+            Context.WIFI_SERVICE
+        )
+    except Exception:
         return None
 
 
@@ -32,71 +40,149 @@ def classify_signal(rssi):
         return "Good"
     elif rssi >= -70:
         return "Fair"
+
     return "Weak"
 
 
-def get_connection():
-    data = run_api("termux-wifi-connectioninfo")
+def _classify_security(capabilities):
+    if not capabilities:
+        return "UNKNOWN"
 
-    if not isinstance(data, dict):
+    value = str(capabilities).upper()
+
+    if "SAE" in value or "WPA3" in value:
+        return "WPA3"
+
+    if "WPA2" in value or "RSN" in value:
+        return "WPA2"
+
+    if "WPA" in value:
+        return "WPA"
+
+    if "WEP" in value:
+        return "WEP"
+
+    if "ESS" in value:
+        return "OPEN"
+
+    return "UNKNOWN"
+
+
+def get_connection():
+    manager = _get_wifi_manager()
+
+    if manager is None:
         return {
             "status": "API_UNAVAILABLE",
-            "message": "Wi-Fi API unavailable"
+            "message": "Android Wi-Fi API unavailable on this platform"
         }
 
-    connected = (
-        data.get("supplicant_state") == "COMPLETED"
-        and data.get("ip") not in (None, "0.0.0.0")
-    )
+    try:
+        info = manager.getConnectionInfo()
 
-    return {
-        "status": "CONNECTED" if connected else "DISCONNECTED",
-        "ssid": data.get("ssid"),
-        "bssid": data.get("bssid"),
-        "ip": data.get("ip"),
-        "rssi": data.get("rssi"),
-        "signal": classify_signal(data.get("rssi"))
-    }
+        if info is None:
+            return {
+                "status": "DISCONNECTED",
+                "message": "Wi-Fi connection information unavailable"
+            }
+
+        network_id = info.getNetworkId()
+        connected = network_id != -1
+
+        ssid = str(info.getSSID())
+        if ssid in ("<unknown ssid>", "None"):
+            ssid = None
+
+        bssid = str(info.getBSSID())
+        if bssid in ("02:00:00:00:00:00", "None"):
+            bssid = None
+
+        rssi = info.getRssi() if connected else None
+
+        return {
+            "status": "CONNECTED" if connected else "DISCONNECTED",
+            "ssid": ssid,
+            "bssid": bssid,
+            "ip": None,
+            "rssi": rssi,
+            "signal": classify_signal(rssi)
+        }
+
+    except Exception:
+        return {
+            "status": "API_ERROR",
+            "message": "Unable to read Android Wi-Fi connection"
+        }
 
 
 def get_scan_results():
-    data = run_api("termux-wifi-scaninfo")
+    manager = _get_wifi_manager()
 
-    if not isinstance(data, list):
+    if manager is None:
         return []
 
-    networks = []
+    try:
+        results = manager.getScanResults()
 
-    for item in data:
-        if not isinstance(item, dict):
-            continue
+        if results is None:
+            return []
 
-        networks.append({
-            "ssid": item.get("ssid"),
-            "bssid": item.get("bssid"),
-            "rssi": item.get("rssi"),
-            "frequency_mhz": item.get("frequency_mhz"),
-            "signal": classify_signal(item.get("rssi"))
-        })
+        networks = []
 
-    return networks
+        for item in results:
+            try:
+                ssid = str(item.SSID)
+                if ssid in ("<unknown ssid>", "None"):
+                    ssid = None
+
+                bssid = str(item.BSSID)
+                if bssid in ("None", "02:00:00:00:00:00"):
+                    bssid = None
+
+                rssi = item.level
+                capabilities = str(item.capabilities)
+
+                networks.append({
+                    "ssid": ssid,
+                    "bssid": bssid,
+                    "rssi": rssi,
+                    "frequency_mhz": item.frequency,
+                    "security": _classify_security(capabilities),
+                    "signal": classify_signal(rssi)
+                })
+
+            except Exception:
+                continue
+
+        return networks
+
+    except Exception:
+        return []
 
 
 def create_report():
     connection = get_connection()
     networks = get_scan_results()
 
+    if connection["status"] == "API_UNAVAILABLE":
+        scan_status = "API_UNAVAILABLE"
+    elif connection["status"] == "API_ERROR":
+        scan_status = "API_ERROR"
+    else:
+        scan_status = (
+            "RESULTS_FOUND" if networks else "NO_RESULTS"
+        )
+
     return {
         "application": "WiFiGuard SL",
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "connection": connection,
-        "scan_status": (
-            "RESULTS_FOUND" if networks else "NO_RESULTS"
-        ),
+        "scan_status": scan_status,
         "network_count": len(networks),
         "networks": networks
     }
 
 
 if __name__ == "__main__":
+    import json
     print(json.dumps(create_report(), indent=2))
